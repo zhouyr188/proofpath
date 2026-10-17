@@ -1,0 +1,23 @@
+# ProofPath 后端入口 —— W1：只有一个 /health 心跳接口
+from datetime import datetime
+
+from fastapi import FastAPI
+
+# 应用名和版本写在一个地方，以后升级只改这里
+APP_NAME = "ProofPath"
+APP_VERSION = "0.1.0"
+
+# 创建一个 FastAPI 应用实例，起名 app（后面所有接口都挂在它身上）
+app = FastAPI(title=APP_NAME)
+
+
+# 定义一个接口：路径 /health，GET 方式（浏览器输网址就是 GET）
+@app.get("/health")
+def health():
+    # 返回的字典会被 FastAPI 自动变成 JSON
+    return {
+        "ok": True,
+        "app": APP_NAME,
+        "version": APP_VERSION,
+        "time": datetime.now().isoformat(timespec="seconds"),
+    }
