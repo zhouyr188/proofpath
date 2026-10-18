@@ -12,12 +12,22 @@
 
 ---
 
-## 2026-10-17 16:31（W1 · 周六主场）
+## 2026-10-17 17:00（W1 · 周六主场收工）
 
-1. **当前阶段**：W1（业务流程与技术基础）。最近提交 `2190b6b W1: add FastAPI health endpoint`（backend/main.py + LEARNING_LOG，.venv 与 __pycache__ 已确认被忽略）。
-2. **正在进行的任务**：W1 学习任务「人工走全流程」——等用户提供真实 AI 应用岗 JD，走 v1.1 方案九步的前五步。
+1. **当前阶段**：W1（业务流程与技术基础）。最近提交 `bfc86c1 W1:三方协作协议与状态文件`；远程私有仓库 github.com/zhouyr188/proofpath 已建立并推送（3 提交）。**本地有 2 个文件待提交**：examples/jd-01.md、examples/jd-01-requirements.md、LEARNING_LOG.md 更新（Zoey 三件套待执行）。
+2. **正在进行的任务**：W1 人工走流程，走到**步骤 3（用户确认）**暂停。
 3. **验收项**：
-   - 已通过：GET /health 返回 200（ok/app/version/time 四字段）；未知路径返回 404；JSON 字段校验；用户亲手启动服务并在浏览器验证；三问检验（虚拟环境、main:app、404 含义——第③题理由已纠正：404=服务器活着如实回答，挂了=connection refused）。
-   - 未通过/未开始：JD 流程分析；前端初始化；SQLite。
-4. **下一步唯一优先任务**：拿到真实 JD，人工走「粘贴 JD → 提取要求 → 确认 → 选任务 → 提交 V1」流程。
-5. **核对时间**：2026-10-17 16:31，由 Hermes 依据实际仓库、git log 与运行中进程（/health 探活 200）核对。
+   - 已通过：/health 三项测试；用户亲手启动+浏览器验证；三问检验；三方协议入库；远程仓库建立；JD 原文存档（examples/jd-01.md）；要求提取完成（两版对比后合并为表格版确认单 jd-01-requirements.md，9 条含原文依据与必备/加分分级）。
+   - 未通过/未开始：确认单的用户确认（勾选/删改）；选定能力项出任务；V1 提交与 rubric 评分；前端初始化；SQLite。
+4. **下一步唯一优先任务**：Zoey 确认 9 条要求清单 → 选定能力项（Hermes 建议 R2a Prompt 调优，待拍板）→ 出任务书。
+5. **核对时间**：2026-10-17 17:00，Hermes 依据实际仓库与文件核对。
+
+## 遗留问题清单（按优先级）
+
+1. 确认单 9 条待 Zoey 确认/删改（jd-01-requirements.md 底部两个复选框）
+2. 能力项待选定：R2a（Prompt 调优）/ R2b（RAG）/ R2c（Agent）三选一，Hermes 倾向 R2a
+3. 本地待提交：examples/ 两文件 + LEARNING_LOG（三件套，Zoey 亲手）
+4. README 尾行「暂无可运行代码」已过时，下次提交顺手改
+5. 前端初始化（Vite React+TS）——待合适网络环境，Hermes 执行
+6. LEARNING_LOG 的「Zoey 补充区」两个条目仍空——她自己的话，别人代不了
+7. SQLite 数据表设计（W3 计划内，走 GPT B 流程先审方案）
