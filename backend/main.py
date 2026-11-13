@@ -21,3 +21,22 @@ def health():
         "version": APP_VERSION,
         "time": datetime.now().isoformat(timespec="seconds"),
     }
+
+from pydantic import BaseModel
+
+jds: dict[int, str] = {}
+next_id = 1
+
+
+class JDIn(BaseModel):
+    text: str
+
+@app.post("/jd")
+def create_jd(data: JDIn):
+    global next_id
+    jd_id = next_id
+    next_id += 1
+
+    jds[jd_id] = data.text
+
+    return {"id": jd_id}
