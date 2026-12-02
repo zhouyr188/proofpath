@@ -1,0 +1,7 @@
+/* ProofPath 最薄前端：故意不写花活样式，能用就行。「好看」留给 Zoey 挑方案的后场。 */
+
+textarea,
+input,
+button {
+  font: inherit;
+}

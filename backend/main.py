@@ -1,7 +1,10 @@
 # ProofPath 后端入口 —— W2：JD 入库（task-02）+ JD 拆解三件套（task-03）
+#                       W3：任务清单增删读（task-04）
+#                       W4：JD 入库搬进 SQLite，治「重启失忆」（task-05）
 import json
 import os
 import re
+import sqlite3
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -13,7 +16,7 @@ from pydantic import BaseModel, field_validator
 
 # 应用名和版本写在一个地方，以后升级只改这里
 APP_NAME = "ProofPath"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.5.0"
 
 # ---- GLM 配置（钥匙在 backend/.env，永不进 git）----
 load_dotenv()  # 把 backend/.env 里的变量读进环境变量
@@ -23,6 +26,11 @@ GLM_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
 
 # 拆解结果落盘目录（仓库根/data/jds/，不进 git——见 DECISIONS D-011）
 DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "jds"
+# 任务落盘目录（仓库根/data/tasks/，同样不进 git，与 D-011 同理）
+TASKS_DIR = Path(__file__).resolve().parent.parent / "data" / "tasks"
+# SQLite 数据库文件（仓库根/data/proofpath.db，不进 git——.gitignore 已有 data/）
+# 测试可指 PROOFPATH_DB 环境变量换库（docs/task05-check.py 用它跑独立库，不碰主库）
+DB_PATH = Path(os.getenv("PROOFPATH_DB") or Path(__file__).resolve().parent.parent / "data" / "proofpath.db")
 
 # 创建一个 FastAPI 应用实例，起名 app（后面所有接口都挂在它身上）
 app = FastAPI(title=APP_NAME)
@@ -40,10 +48,64 @@ def health():
     }
 
 
-jds: dict[int, str] = {}  # JD 原文柜：编号 -> 原文（内存，重启即清空，W4 换 SQLite）
-next_id = 1  # 号牌机：自增发号
+# ================== task-05：JD 原文柜搬进 SQLite（治「重启失忆」） ==================
+# 旧账：JD 原文和号牌机原来放内存（jds 字典 + next_id），服务一重启全归零，
+# 新 JD 又从 1 号发，撞上磁盘旧确认单就覆盖它（咬过我们两次的老坑）。
+# 现在搬进 data/proofpath.db 的 jds 表：自增主键就是号牌机，重启不清零。
 
-drafts: dict[int, list[dict]] = {}  # 拆解草稿柜：编号 -> 要求草稿清单（未确认，不落盘）
+def _db() -> sqlite3.Connection:
+    """开一个数据库连接（用 with 拿，用完自动提交+关闭；连接不常驻，小项目够用）"""
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row  # 查出来的行能按列名取值（row["text"]），比下标好读
+    return conn
+
+
+def _init_db() -> None:
+    """服务启动时跑一次：建表 + 号牌机冷启动引导"""
+    with _db() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS jds ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "  # 自增主键 = 号牌机：发过的号永不复用
+            "text TEXT NOT NULL, "
+            "created_at TEXT NOT NULL)"
+        )
+        # 冷启动引导：表还是空的（第一次建库/换库）时，看一眼磁盘确认单的最大编号，
+        # 把号牌机的记忆拨到那之后——不然新库从 1 号发，又撞盘覆盖旧确认单。
+        # 原理：AUTOINCREMENT 的表在 sqlite_sequence 里记着「历史最大号」，把 seq
+        # 改成磁盘最大号，下一个新 JD 就从 磁盘最大号+1 开始发。
+        row = conn.execute("SELECT COUNT(*) AS n FROM jds").fetchone()
+        if row["n"] == 0:
+            disk_max = 0
+            if DATA_DIR.exists():
+                for f in DATA_DIR.glob("*-requirements.json"):
+                    disk_max = max(disk_max, int(f.name.split("-", 1)[0]))
+            if disk_max > 0:
+                # 坑（验收脚本 RED 阶段当场抓住）：空表时 sqlite_sequence 里还没有
+                # jds 的档案行（第一发插入才建档），UPDATE 匹配 0 行=静默没干活。
+                # 所以先改，改不到（rowcount=0）就补一行。
+                cur = conn.execute("UPDATE sqlite_sequence SET seq=? WHERE name='jds'", (disk_max,))
+                if cur.rowcount == 0:
+                    conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('jds', ?)", (disk_max,))
+
+
+_init_db()  # 启动就建库+引导，跑一次就完
+
+drafts: dict[int, list[dict]] = {}  # 拆解草稿柜：编号 -> 要求草稿清单（临时态，不落盘；
+                                    # 丢了就重新 extract，整体搬库是后场的事，本卡不动）
+
+
+def _jd_exists(jd_id: int) -> bool:
+    """这个编号的 JD 在库里吗？（认库不认内存——D-017 同款精神）"""
+    with _db() as conn:
+        return conn.execute("SELECT 1 FROM jds WHERE id=?", (jd_id,)).fetchone() is not None
+
+
+def _get_jd_text(jd_id: int) -> str | None:
+    """取 JD 原文；库里没有就返回 None（调用方拿它判存在性）"""
+    with _db() as conn:
+        row = conn.execute("SELECT text FROM jds WHERE id=?", (jd_id,)).fetchone()
+        return row["text"] if row else None
 
 
 class JDIn(BaseModel):
@@ -59,20 +121,24 @@ class JDIn(BaseModel):
 
 @app.post("/jd")
 def create_jd(data: JDIn):
-    global next_id
-    jd_id = next_id
-    next_id += 1
-
-    jds[jd_id] = data.text
-
+    # 号牌 = 数据库自增主键，发过的号永远记着，重启不清零（task-05 的灵魂）
+    with _db() as conn:
+        cur = conn.execute(
+            "INSERT INTO jds (text, created_at) VALUES (?, ?)",
+            (data.text, datetime.now().isoformat(timespec="seconds")),
+        )
+        if cur.lastrowid is None:  # 防御：插入成功必有行号，理论到不了这
+            raise HTTPException(500, "号牌机发号失败，请看后端日志")
+        jd_id = cur.lastrowid
     return {"id": jd_id}
 
 
 @app.get("/jd/{jd_id}")
 def get_jd(jd_id: int):
-    if jd_id not in jds:
+    text = _get_jd_text(jd_id)
+    if text is None:
         raise HTTPException(404, "没有这个编号的JD")
-    return {"id": jd_id, "text": jds[jd_id]}
+    return {"id": jd_id, "text": text}
 
 
 # ================== task-03：JD 拆解三件套（新分工模式首单） ==================
@@ -138,12 +204,13 @@ def ask_glm_to_extract(jd_text: str) -> list[dict]:
 @app.post("/jd/{jd_id}/extract")
 def extract_jd(jd_id: int):
     """① AI 起草：触发拆解，返回要求草稿（草稿态；已确认过的 JD 也可以重新拆）"""
-    if jd_id not in jds:
+    jd_text = _get_jd_text(jd_id)
+    if jd_text is None:
         raise HTTPException(404, "没有这个编号的JD")
     if not GLM_KEY:
         raise HTTPException(503, "GLM钥匙未配置：backend/.env 里缺 ZHIPU_API_KEY")
     try:
-        draft = ask_glm_to_extract(jds[jd_id])
+        draft = ask_glm_to_extract(jd_text)
     except urllib.error.HTTPError as e:
         raise HTTPException(502, f"GLM接口报错 HTTP {e.code}")
     except TimeoutError as e:
@@ -156,7 +223,7 @@ def extract_jd(jd_id: int):
     # 机器只做「逐字粗筛」：依据能不能在原文里原样找到（忽略换行排版差异）。
     # ⚠️ evidence_found 只是提示，帮人快速定位可疑条目——裁决权始终在人（D-012）。
     # 防御：GLM 少给字段也不崩——缺的补空串，缺 id 的按位置补号
-    jd_squeezed = _squeeze(jds[jd_id])
+    jd_squeezed = _squeeze(jd_text)
     for i, item in enumerate(draft, start=1):
         item.setdefault("id", f"R{i}")
         item.setdefault("description", "")
@@ -173,7 +240,7 @@ class ConfirmIn(BaseModel):
 @app.post("/jd/{jd_id}/confirm")
 def confirm_jd(jd_id: int, data: ConfirmIn):
     """② Zoey 裁决：驳回编造条目，其余转正并落盘（确认后才有正式清单）"""
-    if jd_id not in jds:
+    if _get_jd_text(jd_id) is None:
         raise HTTPException(404, "没有这个编号的JD")
     if jd_id not in drafts:
         raise HTTPException(404, "该JD还没有拆解草稿，先调 /jd/{编号}/extract")
@@ -208,6 +275,194 @@ def get_requirements(jd_id: int):
     if f.exists():
         # 正式清单已落盘——它比内存柜活得久（重启也不丢），W4 换 SQLite 的伏笔
         return json.loads(f.read_text(encoding="utf-8"))
-    if jd_id not in jds:
+    if _get_jd_text(jd_id) is None:
         raise HTTPException(404, "没有这个编号的JD")
     raise HTTPException(404, "该JD的要求清单尚未确认（先 extract 再 confirm）")
+
+
+# ================== task-04：任务清单增删读（W3 骨架） ==================
+# 状态机第四态：JD → 草稿 → 确认 → 有任务（仍是单行道，不能跳环）
+# 分工（D-012 同款精神）：AI 起草任务卡内容是 W3 后半场的活；
+# 本卡只做骨架——任务必须挂在某条「已确认转正」的要求下，带创建时间。
+# 两个待追认裁决点（AI 先按建议实现）：
+#   ① 任务号牌 T1/T2… 字母序（不是纯数字沿用号牌机）——和 R1/R2 一眼区分
+#   ② 没确认要求就建任务 → 404（「你要建任务的那个前提还不存在」，语义准）
+
+
+def _load_tasks(jd_id: int) -> list[dict]:
+    """从磁盘把某编号 JD 的任务柜读出来；柜子不存在就是还没建过任务（空清单）"""
+    f = TASKS_DIR / f"{jd_id}-tasks.json"
+    if f.exists():
+        return json.loads(f.read_text(encoding="utf-8"))["tasks"]
+    return []
+
+
+def _save_tasks(jd_id: int, tasks: list[dict]) -> None:
+    """任务柜写回磁盘（沿用 confirm 的落盘写法：data/ 下、UTF-8、缩进 2）"""
+    TASKS_DIR.mkdir(parents=True, exist_ok=True)
+    (TASKS_DIR / f"{jd_id}-tasks.json").write_text(
+        json.dumps({"jd_id": jd_id, "tasks": tasks}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def _next_task_no(tasks: list[dict]) -> int:
+    """发号：比柜里现存最大号再大 1（不回收号牌——删了的任务号不复用，防混淆）"""
+    if not tasks:
+        return 1
+    return max(int(t["id"][1:]) for t in tasks) + 1
+
+
+class TaskIn(BaseModel):
+    requirement_id: str
+    title: str
+    description: str = ""  # 任务卡的背景/交付物说明，可空（骨架阶段先收着，W3 后半场 AI 起草时用）
+
+    @field_validator("requirement_id", "title")
+    @classmethod
+    def not_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("requirement_id 和 title 都不能为空（description 可空）")
+        return value
+
+
+@app.post("/jd/{jd_id}/tasks")
+def create_task(jd_id: int, data: TaskIn):
+    """挂靠要求建任务：JD 必须确认过要求（防跳环），要求编号必须在正式清单里（防手滑）"""
+    # 第一步：JD 存在吗？库里没有（认库不认内存）且磁盘确认单里也没有，才说没有
+    if _get_jd_text(jd_id) is None and not (DATA_DIR / f"{jd_id}-requirements.json").exists():
+        raise HTTPException(404, "没有这个编号的JD")
+    # 第二步：防跳环——要求清单确认过了吗？没确认过的 JD 不许建任务
+    req_file = DATA_DIR / f"{jd_id}-requirements.json"
+    if not req_file.exists():
+        raise HTTPException(404, "该JD还没有确认过要求（先 extract → confirm 再建任务）")
+    # 第三步：防手滑——要挂的要求编号必须是正式清单里真实存在的
+    confirmed = json.loads(req_file.read_text(encoding="utf-8"))["items"]
+    valid = [it["id"] for it in confirmed]
+    if data.requirement_id not in valid:
+        raise HTTPException(400, f"没有这个要求编号：{data.requirement_id}；该JD的可用编号：{valid}")
+    tasks = _load_tasks(jd_id)
+    no = _next_task_no(tasks)
+    task = {
+        "id": f"T{no}",
+        "jd_id": jd_id,
+        "requirement_id": data.requirement_id,
+        "title": data.title,
+        "description": data.description or "",
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    tasks.append(task)
+    _save_tasks(jd_id, tasks)
+    return {"id": task["id"], "requirement_id": task["requirement_id"], "title": task["title"]}
+
+
+@app.get("/jd/{jd_id}/tasks")
+def get_tasks(jd_id: int):
+    """读回该 JD 的全部任务；没确认过要求的 JD 读不到任务（防跳环的读侧）"""
+    if _get_jd_text(jd_id) is None and not (DATA_DIR / f"{jd_id}-requirements.json").exists():
+        raise HTTPException(404, "没有这个编号的JD")
+    if not (DATA_DIR / f"{jd_id}-requirements.json").exists():
+        raise HTTPException(404, "该JD还没有确认过要求，谈不上有任务")
+    return {"jd_id": jd_id, "count": len(_load_tasks(jd_id)), "tasks": _load_tasks(jd_id)}
+
+
+# ================== task-07：AI 起草任务卡（纯建议，D-018） ==================
+# 分工精神（D-012 延伸到任务环节）：GLM 出建议，Zoey 看了满意才拿去 POST /tasks。
+# 本接口零副作用：不落盘、不发号、不进草稿柜——返回就是建议本身。
+
+
+class TaskDraftIn(BaseModel):
+    requirement_id: str
+
+    @field_validator("requirement_id")
+    @classmethod
+    def not_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("requirement_id 不能为空")
+        return value
+
+
+def ask_glm_to_draft_task(requirement: dict, jd_text: str) -> dict:
+    """把「这条要求 + JD 全文」交给 GLM，拿回任务卡建议 {title, description}。"""
+    system_prompt = (
+        "你是求职实训任务设计师。针对给定的岗位要求，设计一个大学生 3~7 天能完成的实训任务。"
+        "只输出严格JSON，格式：{\\\"title\\\": \\\"一句话任务名\\\", \\\"description\\\": \\\"三段描述\\\"}。"
+        "规则：1) title 不超过 30 字，动词开头、具体可执行；"
+        "2) description 必须分三段，每段以【背景】、【做什么】、【交付物】开头；"
+        "3)【背景】说清这条要求在真实求职里考什么；"
+        "4)【做什么】给出 3~5 个具体步骤；"
+        "5)【交付物】列出可检查的成果（文件、代码、文档），能被另一个 AI 按标准评分；"
+        "6) 不许编造 JD 里没有的技术栈，任务难度对准该要求的原文。"
+    )
+    user_content = (
+        f"岗位要求（id={requirement['id']}）：{requirement['description']}\n"
+        f"JD 原文依据：{requirement['evidence']}\n\n"
+        f"JD 全文：\n{jd_text}"
+    )
+    data = _post_glm(
+        {
+            "model": GLM_MODEL,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            "temperature": 0.4,  # 创作型任务，比拆解（0.2）松一点，但不能放飞
+            "response_format": {"type": "json_object"},
+        }
+    )
+    content = data["choices"][0]["message"]["content"]
+    content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip()).strip()
+    parsed = json.loads(content)
+    if not isinstance(parsed, dict) or not str(parsed.get("title", "")).strip():
+        raise ValueError("GLM 返回里没有可用的 title")
+    return parsed
+
+
+@app.post("/jd/{jd_id}/task-draft")
+def draft_task(jd_id: int, data: TaskDraftIn):
+    """给某条已确认要求起草任务卡——纯建议：不落盘、不发号，满意就拿去 POST /tasks"""
+    # 校验三连（照抄建任务）：JD 在吗 → 确认过吗 → 编号在清单里吗
+    jd_text = _get_jd_text(jd_id)
+    if jd_text is None and not (DATA_DIR / f"{jd_id}-requirements.json").exists():
+        raise HTTPException(404, "没有这个编号的JD")
+    req_file = DATA_DIR / f"{jd_id}-requirements.json"
+    if not req_file.exists():
+        raise HTTPException(404, "该JD还没有确认过要求（先 extract → confirm 再起草）")
+    confirmed = json.loads(req_file.read_text(encoding="utf-8"))["items"]
+    valid = [it["id"] for it in confirmed]
+    if data.requirement_id not in valid:
+        raise HTTPException(400, f"没有这个要求编号：{data.requirement_id}；该JD的可用编号：{valid}")
+    requirement = next(it for it in confirmed if it["id"] == data.requirement_id)
+    # 需求里可能藏着「JD 在库外、只在磁盘确认单里」的老单（认盘不认内存）——原文拿不到就用确认单凑
+    jd_full = jd_text if jd_text is not None else "\n".join(it["evidence"] for it in confirmed)
+    try:
+        draft = ask_glm_to_draft_task(requirement, jd_full)
+    except urllib.error.HTTPError as e:
+        raise HTTPException(502, f"GLM接口报错 HTTP {e.code}")
+    except TimeoutError as e:
+        raise HTTPException(502, f"GLM超时（60秒没回话）：{e}")
+    except urllib.error.URLError as e:
+        raise HTTPException(502, f"GLM连不上：{e.reason}")
+    except (KeyError, ValueError) as e:
+        raise HTTPException(502, f"GLM返回解析失败：{type(e).__name__}: {e}")
+    return {
+        "jd_id": jd_id,
+        "requirement_id": data.requirement_id,
+        "title": str(draft.get("title", "")).strip(),
+        "description": str(draft.get("description", "")).strip(),
+        "note": "纯建议（不落盘）：满意就 POST /jd/{编号}/tasks，不满意重新起草",
+    }
+
+
+@app.delete("/jd/{jd_id}/tasks/{task_id}")
+def delete_task(jd_id: int, task_id: str):
+    """删错建的任务（硬删）；柜里没这个号就如实 404，不装没事发生"""
+    tasks = _load_tasks(jd_id)
+    remaining = [t for t in tasks if t["id"] != task_id]
+    if len(remaining) == len(tasks):
+        # 分两种情况说人话：JD 没确认过要求（防跳环同款）vs 单纯删错了号
+        if not (DATA_DIR / f"{jd_id}-requirements.json").exists():
+            raise HTTPException(404, "该JD还没有确认过要求，谈不上有任务")
+        raise HTTPException(404, f"没有这个任务编号：{task_id}；现有任务：{[t['id'] for t in tasks]}")
+    _save_tasks(jd_id, remaining)
+    return {"ok": True, "deleted": task_id, "remaining": len(remaining)}
