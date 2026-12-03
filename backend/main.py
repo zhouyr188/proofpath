@@ -16,7 +16,7 @@ from pydantic import BaseModel, field_validator
 
 # 应用名和版本写在一个地方，以后升级只改这里
 APP_NAME = "ProofPath"
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 
 # ---- GLM 配置（钥匙在 backend/.env，永不进 git）----
 load_dotenv()  # 把 backend/.env 里的变量读进环境变量
@@ -253,6 +253,11 @@ def confirm_jd(jd_id: int, data: ConfirmIn):
         raise HTTPException(400, f"驳回清单里有草稿不存在的编号：{sorted(unknown)}；这份草稿的可用编号：{valid}")
     draft = drafts.pop(jd_id)  # 草稿用掉即销毁，防止同一份草稿确认两次
     kept = [it for it in draft if it["id"] not in rejected]
+    # task-08（D-014 衍生）：驳回提示——把驳回了什么亮出来，手滑当场可见。
+    # 只提示、不禁止（D-014：空清单/全保留都是真实结论）；人填理由的输入框是后场想法。
+    rejected_items = [
+        {"id": it["id"], "description": it["description"]} for it in draft if it["id"] in rejected
+    ]
     # 落盘：正式清单写入 data/jds/{编号}-requirements.json（D-011：data/ 不进 git）
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     record = {
@@ -260,6 +265,7 @@ def confirm_jd(jd_id: int, data: ConfirmIn):
         "confirmed_at": datetime.now().isoformat(timespec="seconds"),
         "kept": len(kept),
         "rejected": len(draft) - len(kept),
+        "rejected_items": rejected_items,
         "items": kept,
     }
     (DATA_DIR / f"{jd_id}-requirements.json").write_text(

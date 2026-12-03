@@ -70,6 +70,7 @@ function App() {
   const [taskDesc, setTaskDesc] = useState('')
   const [drafting, setDrafting] = useState(false) // AI 起草进行中（要等 GLM 几秒，按钮转圈防连点）
   const [tasks, setTasks] = useState<TaskItem[]>([])
+  const [rejectNotice, setRejectNotice] = useState('') // task-08：驳回提示（确认后亮出驳回了什么）
   const [log, setLog] = useState<LogLine[]>([])
 
   // 统一走这里发请求：留痕 + 返回结果
@@ -92,6 +93,7 @@ function App() {
 
   async function doExtract() {
     if (jdId === null) return
+    setRejectNotice('') // 新拆解开始，旧提示清场（pi 复验建议：防上一轮的驳回提示错位露脸）
     const r = await go('POST', `/jd/${jdId}/extract`)
     if (r.status === 200) {
       const items = (r.data as Json).items as RequirementItem[]
@@ -104,6 +106,14 @@ function App() {
     if (jdId === null) return
     const r = await go('POST', `/jd/${jdId}/confirm`, { rejected_ids: rejected })
     if (r.status === 200) {
+      const d = r.data as Json
+      const ri = (d.rejected_items ?? []) as Array<{ id: string; description: string }>
+      // task-08：驳回提示——手滑当场可见（只提示不禁止，D-014）
+      setRejectNotice(
+        ri.length > 0
+          ? `已驳回了 ${ri.length} 条：` + ri.map((it) => `${it.id}（${it.description.slice(0, 20)}…）`).join('、')
+          : `驳回 0 条，全部 ${d.kept} 条转正`,
+      )
       setDraft([])
       await loadRequirements()
     }
@@ -209,6 +219,10 @@ function App() {
           <button onClick={doConfirm}>确认：驳回勾选的，其余转正</button>
         </>
       )}
+
+      {/* task-08：驳回提示——放在草稿区块外（pi 复验抓的虫：嵌在草稿区里会被
+          「确认成功即清空草稿」连带卸载，提示刚设置就看不见） */}
+      {rejectNotice && <p style={{ color: '#a50', fontWeight: 'bold' }}>⚠ {rejectNotice}</p>}
 
       {/* ④ 正式清单 */}
       <h3>③ 正式要求清单</h3>
