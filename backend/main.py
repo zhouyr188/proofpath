@@ -16,7 +16,7 @@ from pydantic import BaseModel, field_validator
 
 # 应用名和版本写在一个地方，以后升级只改这里
 APP_NAME = "ProofPath"
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.7.0"
 
 # ---- GLM 配置（钥匙在 backend/.env，永不进 git）----
 load_dotenv()  # 把 backend/.env 里的变量读进环境变量
@@ -458,6 +458,90 @@ def draft_task(jd_id: int, data: TaskDraftIn):
         "description": str(draft.get("description", "")).strip(),
         "note": "纯建议（不落盘）：满意就 POST /jd/{编号}/tasks，不满意重新起草",
     }
+
+
+# ================== task-09：任务提交接口（W5 开场） ==================
+# 流水线第五环：JD → 要求 → 任务 → 提交 →（评分，W5 下半场）
+# 分工不变（D-012）：提交是 Zoey 亲手交的真作业，机器只管收、记时间、防跳环。
+# 设计（本卡两条，沿用 D-017/T 号牌思路）：①S 号牌（S1、S2…与 R/T 一脉相承）；
+# ②提交无上限、不提供删除——错交靠重交一次覆盖语义，历史全留着，它是 W5 下半场
+# V1/V2/V3「进步曲线」评分的原料（D-002：评估要引用用户原文，先有原文才有评估）。
+
+SUBMISSIONS_DIR = Path(__file__).resolve().parent.parent / "data" / "submissions"  # 落盘目录，不进 git（D-011）
+
+
+def _load_subs(jd_id: int, task_id: str) -> list[dict]:
+    """读某任务的提交柜；柜子不存在=还没交过（空列表）"""
+    f = SUBMISSIONS_DIR / f"{jd_id}-{task_id}.json"
+    if f.exists():
+        return json.loads(f.read_text(encoding="utf-8"))["submissions"]
+    return []
+
+
+def _save_subs(jd_id: int, task_id: str, subs: list[dict]) -> None:
+    """提交柜写回磁盘（与 requirements/tasks 同款落盘写法）"""
+    SUBMISSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    (SUBMISSIONS_DIR / f"{jd_id}-{task_id}.json").write_text(
+        json.dumps({"jd_id": jd_id, "task_id": task_id, "submissions": subs}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def _next_sub_no(subs: list[dict]) -> int:
+    """发号：比柜里现存最大号再大 1（不回收，与 T 号牌同源 D-017）"""
+    if not subs:
+        return 1
+    return max(int(s["id"][1:]) for s in subs) + 1
+
+
+class SubmissionIn(BaseModel):
+    content: str  # 纯文本作业（D-007：不做文件上传）
+
+    @field_validator("content")
+    @classmethod
+    def not_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("作业内容不能为空（纯空格也不算交作业）")
+        return value
+
+
+def _guard_task_exists(jd_id: int, task_id: str) -> list[dict]:
+    """防跳环四连的前三步：JD 在吗 → 确认过吗 → 任务在柜里吗。
+    三关全过返回该 JD 的任务柜，第四步（任务号匹配）由调用方处理报错文案。"""
+    if _get_jd_text(jd_id) is None and not (DATA_DIR / f"{jd_id}-requirements.json").exists():
+        raise HTTPException(404, "没有这个编号的JD")
+    if not (DATA_DIR / f"{jd_id}-requirements.json").exists():
+        raise HTTPException(404, "该JD还没有确认过要求，谈不上有任务")
+    tasks = _load_tasks(jd_id)
+    if not any(t["id"] == task_id for t in tasks):
+        raise HTTPException(404, f"没有这个任务编号：{task_id}；现有任务：{[t['id'] for t in tasks] or '（还没建过任务）'}")
+    return tasks
+
+
+@app.post("/jd/{jd_id}/tasks/{task_id}/submissions")
+def create_submission(jd_id: int, task_id: str, data: SubmissionIn):
+    """交作业：挂在任务下，S1/S2 自增发号，历史全留（进步曲线的原料）"""
+    _guard_task_exists(jd_id, task_id)
+    subs = _load_subs(jd_id, task_id)
+    no = _next_sub_no(subs)
+    sub = {
+        "id": f"S{no}",
+        "jd_id": jd_id,
+        "task_id": task_id,
+        "content": data.content,
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    subs.append(sub)
+    _save_subs(jd_id, task_id, subs)
+    return {"id": sub["id"], "task_id": task_id, "created_at": sub["created_at"]}
+
+
+@app.get("/jd/{jd_id}/tasks/{task_id}/submissions")
+def get_submissions(jd_id: int, task_id: str):
+    """读回该任务的全部提交（按时间排，最早在前——V1 在底、最新在顶的原料顺序）"""
+    _guard_task_exists(jd_id, task_id)
+    subs = _load_subs(jd_id, task_id)
+    return {"jd_id": jd_id, "task_id": task_id, "count": len(subs), "submissions": subs}
 
 
 @app.delete("/jd/{jd_id}/tasks/{task_id}")
