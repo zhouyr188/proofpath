@@ -1,5 +1,5 @@
 // ProofPath 最薄前端页（task-06）——一个文件讲完全流程，Zoey 读得懂是第一优先级。
-// 全流程：贴 JD 发号 → AI 拆解草稿 → 勾选驳回+确认 → 读正式清单 → 建任务/删任务。
+// 全流程：贴 JD 发号 → AI 拆解草稿 → 勾选驳回+确认 → 读正式清单 → 建任务/删任务 → 交作业 → AI 评分。
 // 约定：fetch 全走 /api 前缀，由 vite.config.ts 的代理转发给后端（无 CORS）。
 // 每一步都把「发出的请求+收到的回复」留在页面下方（操作留痕，教学友好）。
 
@@ -56,6 +56,31 @@ interface TaskItem {
   created_at: string
 }
 
+// task-09/10/11：提交（S 号）与评分（G 号）——多次提交+反复评分=进步曲线的原料
+interface GradeItem {
+  id: string
+  criterion: string
+  max_score: number
+  score: number
+  comment: string
+}
+
+interface Grade {
+  id: string
+  graded_at: string
+  rubric: GradeItem[]
+  total_score: number
+  max_total: number
+  summary: string
+}
+
+interface SubmissionItem {
+  id: string
+  content: string
+  created_at: string
+  grades?: Grade[]
+}
+
 // ---------- 页面 ----------
 
 function App() {
@@ -71,6 +96,10 @@ function App() {
   const [drafting, setDrafting] = useState(false) // AI 起草进行中（要等 GLM 几秒，按钮转圈防连点）
   const [tasks, setTasks] = useState<TaskItem[]>([])
   const [rejectNotice, setRejectNotice] = useState('') // task-08：驳回提示（确认后亮出驳回了什么）
+  const [activeTask, setActiveTask] = useState<string | null>(null) // task-11：⑤ 选中的任务（交作业/评分都对着它）
+  const [subContent, setSubContent] = useState('') // task-11：要交的作业内容
+  const [subs, setSubs] = useState<SubmissionItem[]>([]) // task-11：选中任务的提交列表（最新在顶）
+  const [grading, setGrading] = useState(false) // task-11：评分进行中（真调 GLM 要等几秒~几十秒，按钮转圈防连点）
   const [log, setLog] = useState<LogLine[]>([])
 
   // 统一走这里发请求：留痕 + 返回结果
@@ -164,6 +193,45 @@ function App() {
     if (jdId === null) return
     await go('DELETE', `/jd/${jdId}/tasks/${id}`)
     await loadTasks()
+  }
+
+  // ---------- task-11：交作业 + AI 评分 ----------
+
+  // 选任务：⑤ 的所有操作都对着选中的任务
+  async function pickTask(id: string) {
+    setActiveTask(id)
+    await loadSubs(id)
+  }
+
+  // 读回该任务的全部提交；后端给「最早在前」（原料顺序），页面反过来「最新在顶」——进步曲线从上往下读
+  async function loadSubs(taskId: string) {
+    if (jdId === null) return
+    const r = await go('GET', `/jd/${jdId}/tasks/${taskId}/submissions`)
+    if (r.status === 200) {
+      const list = (r.data as Json).submissions as SubmissionItem[]
+      setSubs([...list].reverse())
+    }
+  }
+
+  async function submitWork() {
+    if (jdId === null || activeTask === null || !subContent.trim()) return
+    const r = await go('POST', `/jd/${jdId}/tasks/${activeTask}/submissions`, { content: subContent })
+    if (r.status === 200) {
+      setSubContent('')
+      await loadSubs(activeTask)
+    }
+  }
+
+  // AI 评分：真调 GLM 要等几秒~几十秒；只追加（G1/G2…）不改旧评分，总分服务器求和（D-020）
+  async function gradeSub(subId: string) {
+    if (jdId === null || activeTask === null) return
+    setGrading(true)
+    try {
+      await go('POST', `/jd/${jdId}/tasks/${activeTask}/submissions/${subId}/grade`)
+      await loadSubs(activeTask)
+    } finally {
+      setGrading(false)
+    }
   }
 
   return (
@@ -278,7 +346,75 @@ function App() {
         </ul>
       )}
 
-      {/* ⑥ 操作留痕 */}
+      {/* ⑤ 交作业 + AI 评分（task-11）——流水线最后两环节 */}
+      <h3>⑤ 交作业 + AI 评分</h3>
+      {tasks.length === 0 && <p style={{ color: '#888' }}>（先在上面④建一个任务，这里才能交作业）</p>}
+      {tasks.length > 0 && (
+        <p>
+          选任务：
+          {tasks.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => pickTask(t.id)}
+              style={activeTask === t.id ? { background: '#def0de', fontWeight: 'bold' } : undefined}
+            >
+              {activeTask === t.id ? `✓ ${t.id}` : t.id}
+            </button>
+          ))}
+        </p>
+      )}
+      {activeTask !== null && (
+        <>
+          <p>
+            往 <b>{activeTask}</b> 交作业（历史全留不设删除，错交就重交一次——多次提交就是进步曲线的原料）：
+          </p>
+          <textarea
+            rows={4}
+            style={{ width: '100%' }}
+            placeholder="把作业内容粘进来（纯文本，D-007）"
+            value={subContent}
+            onChange={(e) => setSubContent(e.target.value)}
+          />
+          <button onClick={submitWork} disabled={!subContent.trim()}>
+            交这份作业
+          </button>{' '}
+          <button onClick={() => activeTask !== null && loadSubs(activeTask)}>刷新提交列表</button>
+          <p style={{ color: '#888', fontSize: 13 }}>
+            评分是建议不是判决（D-020）：完没完成由你定。同一份作业可反复评（G1/G2…追加不覆盖）；总分由服务器按各条求和，不信模型口算。
+          </p>
+          {subs.map((s) => (
+            <div key={s.id} style={{ border: '1px solid #ccc', borderRadius: 6, padding: 8, marginBottom: 8 }}>
+              <p>
+                <b>{s.id}</b>（{s.created_at}）{' '}
+                {s.content.length > 50 ? `${s.content.slice(0, 50)}…` : s.content}
+              </p>
+              <button onClick={() => gradeSub(s.id)} disabled={grading}>
+                {grading
+                  ? 'AI 评水中（要等几秒~几十秒）…'
+                  : (s.grades?.length ?? 0) > 0
+                    ? '再评一次'
+                    : 'AI 评分'}
+              </button>
+              {(s.grades ?? []).map((g) => (
+                <div key={g.id} style={{ marginTop: 8, background: '#fafafa', padding: 8, borderRadius: 4 }}>
+                  <p>
+                    <b>{g.id}</b>（{g.graded_at}）得分 <b>{g.total_score}/{g.max_total}</b> —— {g.summary}
+                  </p>
+                  <ul style={{ margin: 0, paddingLeft: 20 }}>
+                    {g.rubric.map((c) => (
+                      <li key={c.id}>
+                        <b>{c.id}</b> {c.criterion}：{c.score}/{c.max_score} —— {c.comment}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          ))}
+        </>
+      )}
+
+      {/* ⑥ 操作留痕（最近 20 条） */}
       <h3>操作留痕（最近 20 条）</h3>
       <ul style={{ fontFamily: 'monospace', fontSize: 13 }}>
         {log.map((l, i) => (

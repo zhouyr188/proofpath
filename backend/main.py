@@ -16,7 +16,7 @@ from pydantic import BaseModel, field_validator
 
 # 应用名和版本写在一个地方，以后升级只改这里
 APP_NAME = "ProofPath"
-APP_VERSION = "0.7.0"
+APP_VERSION = "0.8.0"
 
 # ---- GLM 配置（钥匙在 backend/.env，永不进 git）----
 load_dotenv()  # 把 backend/.env 里的变量读进环境变量
@@ -544,6 +544,191 @@ def get_submissions(jd_id: int, task_id: str):
     return {"jd_id": jd_id, "task_id": task_id, "count": len(subs), "submissions": subs}
 
 
+# ================== task-10：AI 评分（W5 压轴 · D-002 落地） ==================
+# 评分三原则：①亮 rubric（标准先亮出来才打分，不打暗分）②评语必须引用作业原文
+# （D-002：评估要引用用户原文——评语里看得见你写的句子，才不是瞎给分）
+# ③评分只是建议：只追加（G1/G2…）不删改、不产生任何「通过/转正」效力，完没完成由人定。
+
+
+def _repair_glm_json(content: str) -> str:
+    """宽容修理 GLM 输出的两类 JSON 手滑——只在 strict 解析失败后才动手术，好响应零改动。
+    ① 数组项之间漏逗号：}{ → },{（12-04 第一只虫）
+    ② 评语按 D-002 逐字抄作业原文时，原文里的英文双引号（如 {"msg":"hi"}）被原样
+       带进 JSON 字符串值、没转义 → strict 解析当场炸。真实代码作业几乎必然含英文
+       引号，温度 0 下 100% 复现（12-04 pi 复验抓获的第二只虫，打在评分主干道上）。
+    修法②：状态机逐字符走一遍，认出「字符串内部的裸引号」补 \\ 转义。判别依据：
+    真正的字符串结束引号后面必然是结构符——跟 : 的串内容必须是键名（短英文标识符）；
+    跟 , 的后面必须是 "下一个键":；跟 }]/文末 的必须一路闭合到 , 或 : 或结尾。
+    对不上号的引号＝串内裸引号 → 转义。逐字引用因此一字不丢（D-002 优先于 JSON 洁癖，
+    所以不改提示词逼 GLM 改写原文——改写就破坏「逐字」了）。
+    """
+    text = re.sub(r"\}\s*\{", "},{", content)  # 手滑①：补漏逗号
+    out = []
+    in_str = False
+    buf_start = 0  # 开引号落在 out 里的下标（+1 即串内容起点）
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if not in_str:
+            if ch == '"':
+                in_str = True
+                buf_start = len(out)
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\\":  # 已有转义（如 \" \\）原样保留
+            out.append(ch)
+            if i + 1 < n:
+                out.append(text[i + 1])
+                i += 1
+            i += 1
+            continue
+        if ch != '"':  # 串内普通字符
+            out.append(ch)
+            i += 1
+            continue
+        # 串内撞见引号：判定「真结束」还是「串内裸引号」
+        j = i + 1
+        while j < n and text[j] in " \t\r\n":
+            j += 1
+        nxt = text[j] if j < n else ""
+        body = "".join(out[buf_start + 1:])  # 当前串内容（不含开引号）
+        if nxt == ":":
+            # 真结束：串内容得像个键名（短英文标识符）；评语里抄到的 "msg": 不算
+            real_end = re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,30}", body) is not None
+        elif nxt == ",":
+            # 真结束：逗号后面得是 "下一个键": 的样子
+            k = j + 1
+            while k < n and text[k] in " \t\r\n":
+                k += 1
+            m = re.match(r'"[A-Za-z_][A-Za-z0-9_]{0,30}"\s*:', text[k:k + 48]) if k < n else None
+            real_end = m is not None
+        elif nxt in "}]":
+            # 真结束：一路跳过闭合符后得接 , 或 : 或文末
+            k = j
+            while k < n and text[k] in "}] \t\r\n":
+                k += 1
+            real_end = k >= n or text[k] in ",:"
+        else:
+            real_end = nxt == ""  # 文本戛然而止，只能当它结束了
+        if real_end:
+            in_str = False
+            out.append(ch)
+        else:
+            out.append('\\"')  # 串内裸引号 → 补转义
+        i += 1
+    return "".join(out)
+
+
+def ask_glm_to_grade(task: dict, sub: dict) -> dict:
+    """把「任务卡 + 作业原文」交给 GLM，拿回严格 JSON 评分。温度 0：评分要稳，不是创作。"""
+    system_prompt = (
+        "你是求职实训任务的严格评分官。按任务卡标准给提交的作业打分。"
+        "只输出严格JSON，格式：{\\\"rubric\\\":[{\\\"id\\\":\\\"C1\\\",\\\"criterion\\\":\\\"评分标准\\\","
+        "\\\"max_score\\\":10,\\\"score\\\":数字,\\\"comment\\\":\\\"评语\\\"}],\\\"total_score\\\":数字,"
+        "\\\"summary\\\":\\\"一句话总评\\\"}。"
+        "规则：1) rubric 固定给 3~5 条，标准必须从任务卡的【背景】【做什么】【交付物】里提炼，不许发明任务卡没有的标准；"
+        "作业再差也要给满 3 条、每条如实打分（该 0 分就 0 分——砍条数=把标准藏起来，比低分更糟）；"
+        "2) 每条 comment 的开头必须先抄作业原文（用「」括起来，逐字引用5~30字），再解释为什么给这个分；"
+        "评语里没有「」引用原文的条目会被视为无效评语——这是硬要求，不许概括，必须抄；"
+        "3) score 不超过 max_score，total_score 必须等于各条 score 之和；"
+        "4) 作业质量差就如实给低分，不客气、不夸大、不安慰；"
+        "5) 作业里没有的内容不许当成有；"
+        "6) 评语中绝不要出现英文双引号（会破坏JSON结构），引用一律用「」。"
+    )
+    user_content = (
+        f"任务卡标题：{task.get('title', '')}\n"
+        f"任务卡描述：{task.get('description', '')}\n\n"
+        f"作业原文：\n{sub['content']}"
+    )
+    # GLM 会间歇性手滑（①数组项之间漏逗号 ②评语逐字抄原文带进裸英文引号）
+    # ——strict 解析失败才动手术修再解析，好响应零改动（详见 _repair_glm_json）
+    last_err = None
+    for attempt in (1, 2):
+        data = _post_glm(
+            {
+                "model": GLM_MODEL,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+                "temperature": 0.0,  # 评分要稳定可复跑，不是创作
+                "response_format": {"type": "json_object"},
+            }
+        )
+        content = data["choices"][0]["message"]["content"]
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip()).strip()
+        parsed = None
+        try:
+            parsed = json.loads(content)
+        except json.JSONDecodeError as e:
+            last_err = e
+            # 留证 + 修理：两类手滑（漏逗号/裸引号）见 _repair_glm_json；修不好进下一发重试
+            dump = Path("/tmp/proofpath-bad-grade.json")
+            try:
+                dump.write_text(content, encoding="utf-8")
+            except OSError:
+                pass
+            try:
+                parsed = json.loads(_repair_glm_json(content))
+            except json.JSONDecodeError:
+                parsed = None  # 修不好→本轮作废，进下一发重试
+        if isinstance(parsed, dict) and "rubric" in parsed:
+            # rubric 条数 3~5 只是提示词要求，服务端不强制（pi 复验观察①：要不要硬拦
+            # 是 Zoey 的待拍板口径——烂作业 1 条如实低分也是真实结论，硬拦=把 502 打在
+            # 低质量作业上，与验收 4「低分但不崩」相反。口径未定，先不拦。）
+            return parsed
+        if parsed is None and attempt == 1:
+            last_err = last_err or ValueError("GLM 返回解析失败")
+    raise last_err or ValueError("GLM 返回解析失败（重试后仍无有效 rubric）")
+
+
+@app.post("/jd/{jd_id}/tasks/{task_id}/submissions/{sub_id}/grade")
+def grade_submission(jd_id: int, task_id: str, sub_id: str):
+    """AI 按任务卡标准给某次提交打分：亮 rubric、引用原文、给分+总评。
+    只追加（G1/G2…可反复评看趋势），不改旧评分；评分只是建议，不产生通过效力。"""
+    _guard_task_exists(jd_id, task_id)
+    subs = _load_subs(jd_id, task_id)
+    sub = next((s for s in subs if s["id"] == sub_id), None)
+    if sub is None:
+        raise HTTPException(404, f"没有这个提交编号：{sub_id}；现有提交：{[s['id'] for s in subs] or '（还没交过作业）'}")
+    task = next(t for t in _load_tasks(jd_id) if t["id"] == task_id)
+    try:
+        result = ask_glm_to_grade(task, sub)
+    except urllib.error.HTTPError as e:
+        raise HTTPException(502, f"GLM接口报错 HTTP {e.code}")
+    except TimeoutError as e:
+        raise HTTPException(502, f"GLM超时（60秒没回话）：{e}")
+    except urllib.error.URLError as e:
+        raise HTTPException(502, f"GLM连不上：{e.reason}")
+    except (KeyError, ValueError) as e:
+        raise HTTPException(502, f"GLM返回解析失败：{type(e).__name__}: {e}")
+    rubric = result["rubric"]
+    # 服务器对账（D-002 防幻觉）：total_score 以代码求和为准——模型报的总数会手滑
+    # （实测 5 条加起来 9 它报 11），评分要可对账，账以机器算的为准。
+    sum_scores = sum(int(c.get("score", 0)) for c in rubric)
+    sum_max = sum(int(c.get("max_score", 0)) for c in rubric)
+    grades = sub.setdefault("grades", [])
+    grade = {
+        "id": f"G{len(grades) + 1}",
+        "graded_at": datetime.now().isoformat(timespec="seconds"),
+        "rubric": rubric,
+        "total_score": sum_scores,  # 代码求和，不信模型报的
+        "max_total": sum_max,
+        "summary": str(result.get("summary", "")).strip(),
+    }
+    grades.append(grade)
+    _save_subs(jd_id, task_id, subs)
+    return {
+        "jd_id": jd_id, "task_id": task_id, "submission_id": sub_id,
+        "id": grade["id"], "graded_at": grade["graded_at"],
+        "rubric": rubric, "total_score": sum_scores,
+        "max_total": sum_max,
+        "summary": grade["summary"],
+        "note": "评分是建议不是判决：完没完成由你定；同一作业可反复评（G1/G2）看稳定性；total_score 由服务器按各条 score 求和，不信模型口算",
+    }
+
+
 @app.delete("/jd/{jd_id}/tasks/{task_id}")
 def delete_task(jd_id: int, task_id: str):
     """删错建的任务（硬删）；柜里没这个号就如实 404，不装没事发生"""
@@ -555,4 +740,15 @@ def delete_task(jd_id: int, task_id: str):
             raise HTTPException(404, "该JD还没有确认过要求，谈不上有任务")
         raise HTTPException(404, f"没有这个任务编号：{task_id}；现有任务：{[t['id'] for t in tasks]}")
     _save_tasks(jd_id, remaining)
-    return {"ok": True, "deleted": task_id, "remaining": len(remaining)}
+    # 选A（task-10 裁决，待 Zoey 追认）：删任务连带删作业柜——「同号复活」根治：
+    # 发号机只看现存最大号，删 T1 后重建会重发 T1；若旧柜还在，新 T1 会读到旧 T1 的
+    # 作业（张冠李戴，评分正是下游受害者）。删任务=「建错了」的低频修复动作，
+    # 错建期间的作业是垃圾数据，随柜作废；正常任务的历史永不删（task-09 承诺不变）。
+    sub_file = SUBMISSIONS_DIR / f"{jd_id}-{task_id}.json"
+    sub_count = 0
+    if sub_file.exists():
+        subs = json.loads(sub_file.read_text(encoding="utf-8"))["submissions"]
+        sub_count = len(subs)
+        sub_file.unlink()
+    return {"ok": True, "deleted": task_id, "remaining": len(remaining),
+            "submissions_purged": sub_count}

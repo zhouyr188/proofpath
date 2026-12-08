@@ -35,8 +35,9 @@ print("=" * 60)
 
 code, resp = call("GET", "/health", note="心跳")
 assert resp["ok"], "服务器没开"
+ver = tuple(int(x) for x in resp["version"].split("."))
+assert ver >= (0, 7, 0), f"版本应 ≥0.7.0（task-09 起有提交接口），实际 {resp['version']}"
 print(f"  ✓ 活着 v{resp['version']}")
-assert resp["version"] == "0.7.0", f"版本应为 0.7.0，实际 {resp['version']}（热重载没生效？）"
 
 JD1 = 1  # jd-01 已确认单
 
