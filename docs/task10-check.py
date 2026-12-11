@@ -35,7 +35,7 @@ print("=" * 60)
 
 code, resp = call("GET", "/health", note="心跳")
 assert resp["ok"], "服务器没开"
-assert resp["version"] == "0.8.0", f"版本应为 0.8.0，实际 {resp['version']}"
+assert resp["version"] >= "0.8.0", f"版本应 ≥0.8.0（task-10 起有评分接口），实际 {resp['version']}"
 print(f"  ✓ 活着 v{resp['version']}")
 
 JD1 = 1

@@ -76,9 +76,20 @@ interface Grade {
 
 interface SubmissionItem {
   id: string
-  content: string
   created_at: string
+  content: string
   grades?: Grade[]
+}
+
+// task-12：进步轨迹点（每份提交的最新定稿分）
+interface ProgressPoint {
+  sub_id: string
+  total_score: number
+  max_total: number
+  graded_at: string
+  summary: string
+  diff?: number
+  diff_label?: string
 }
 
 // ---------- 页面 ----------
@@ -100,6 +111,7 @@ function App() {
   const [subContent, setSubContent] = useState('') // task-11：要交的作业内容
   const [subs, setSubs] = useState<SubmissionItem[]>([]) // task-11：选中任务的提交列表（最新在顶）
   const [grading, setGrading] = useState(false) // task-11：评分进行中（真调 GLM 要等几秒~几十秒，按钮转圈防连点）
+  const [progressPoints, setProgressPoints] = useState<ProgressPoint[]>([]) // task-12：进步轨迹点
   const [log, setLog] = useState<LogLine[]>([])
 
   // 统一走这里发请求：留痕 + 返回结果
@@ -223,6 +235,13 @@ function App() {
   }
 
   // AI 评分：真调 GLM 要等几秒~几十秒；只追加（G1/G2…）不改旧评分，总分服务器求和（D-020）
+  // task-12：进步轨迹——每份提交的最新定稿分按时间排 + 相邻涨跌（最早在前=曲线阅读方向）
+  async function loadProgress(taskId: string) {
+    if (jdId === null) return
+    const r = await go('GET', `/jd/${jdId}/tasks/${taskId}/progress`)
+    if (r.status === 200) setProgressPoints((r.data as Json).points as ProgressPoint[])
+  }
+
   async function gradeSub(subId: string) {
     if (jdId === null || activeTask === null) return
     setGrading(true)
@@ -390,10 +409,13 @@ function App() {
               </p>
               <button onClick={() => gradeSub(s.id)} disabled={grading}>
                 {grading
-                  ? 'AI 评水中（要等几秒~几十秒）…'
+                  ? 'AI 评分中（要等几秒~几十秒）…'
                   : (s.grades?.length ?? 0) > 0
                     ? '再评一次'
                     : 'AI 评分'}
+              </button>{' '}
+              <button onClick={() => loadProgress(activeTask!)} disabled={grading}>
+                进步轨迹
               </button>
               {(s.grades ?? []).map((g) => (
                 <div key={g.id} style={{ marginTop: 8, background: '#fafafa', padding: 8, borderRadius: 4 }}>
@@ -412,6 +434,29 @@ function App() {
             </div>
           ))}
         </>
+      )}
+
+      {/* task-12：进步轨迹（点「进步轨迹」按钮显示；≥2 点才有涨跌标记） */}
+      {progressPoints.length > 0 && (
+        <div style={{ marginTop: 12, border: '1px dashed #9a7', borderRadius: 6, padding: 10, background: '#f6faf6' }}>
+          <b>📈 进步轨迹（{activeTask}）</b>——每份作业取最新一次评分当定稿分，相邻两版比涨跌：
+          <p style={{ fontFamily: 'monospace' }}>
+            {progressPoints.map((p, i) => (
+              <span key={p.sub_id}>
+                {i > 0 && ' → '}
+                {p.sub_id} <b>{p.total_score}/{p.max_total}</b>
+                {p.diff_label && (
+                  <span style={{ color: p.diff && p.diff > 0 ? 'green' : p.diff && p.diff < 0 ? '#c33' : '#888' }}>
+                    {' '}({p.diff_label})
+                  </span>
+                )}
+              </span>
+            ))}
+          </p>
+          <p style={{ color: '#888', fontSize: 13 }}>
+            曲线语义：每一版比上一版好多少——这就是你的「可证明的进步」，W6 证据卡的原料。
+          </p>
+        </div>
       )}
 
       {/* ⑥ 操作留痕（最近 20 条） */}

@@ -16,7 +16,7 @@ from pydantic import BaseModel, field_validator
 
 # 应用名和版本写在一个地方，以后升级只改这里
 APP_NAME = "ProofPath"
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.9.1"
 
 # ---- GLM 配置（钥匙在 backend/.env，永不进 git）----
 load_dotenv()  # 把 backend/.env 里的变量读进环境变量
@@ -550,22 +550,22 @@ def get_submissions(jd_id: int, task_id: str):
 # ③评分只是建议：只追加（G1/G2…）不删改、不产生任何「通过/转正」效力，完没完成由人定。
 
 
-def _repair_glm_json(content: str) -> str:
-    """宽容修理 GLM 输出的两类 JSON 手滑——只在 strict 解析失败后才动手术，好响应零改动。
-    ① 数组项之间漏逗号：}{ → },{（12-04 第一只虫）
-    ② 评语按 D-002 逐字抄作业原文时，原文里的英文双引号（如 {"msg":"hi"}）被原样
-       带进 JSON 字符串值、没转义 → strict 解析当场炸。真实代码作业几乎必然含英文
-       引号，温度 0 下 100% 复现（12-04 pi 复验抓获的第二只虫，打在评分主干道上）。
-    修法②：状态机逐字符走一遍，认出「字符串内部的裸引号」补 \\ 转义。判别依据：
-    真正的字符串结束引号后面必然是结构符——跟 : 的串内容必须是键名（短英文标识符）；
-    跟 , 的后面必须是 "下一个键":；跟 }]/文末 的必须一路闭合到 , 或 : 或结尾。
-    对不上号的引号＝串内裸引号 → 转义。逐字引用因此一字不丢（D-002 优先于 JSON 洁癖，
-    所以不改提示词逼 GLM 改写原文——改写就破坏「逐字」了）。
+def _repair_glm_json(content: str) -> dict | None:
+    """修理 GLM 的间歇手滑，尽量就地救活一个 dict；救不活返回 None。
+    实测三类坏（留证 /tmp/proofpath-bad-grade.json）：
+    ① 数组项之间漏逗号（}{ 应为 },{）；
+    ② 评语逐字抄作业原文时，原文里的英文双引号（如 {"msg":"hi"}）被原样带进
+       JSON 字符串值、没转义 → 串内裸引号。判别：真正的字符串结束引号后面必然是
+       结构符（: 后是键名 / , 后是 "下键": / }]/文末 后一路闭合到 , 或 : 或结尾），
+       对不上号的引号＝串内裸引号 → 补 \\ 转义（D-002 优先于 JSON 洁癖：逐字引用一字不丢）。
+    ③ 花括号手滑（12-08 实锤：\"rubric\":[...}] 后少了顶层 }，\"total_score\" 悬空）——
+       修复①②都救不回时走「提取法」终极兜底：rubric 数组、total_score、summary
+       各自抠出来单独解析再拼装——**字段级数据都在，只是外壳碎了**。
     """
     text = re.sub(r"\}\s*\{", "},{", content)  # 手滑①：补漏逗号
     out = []
     in_str = False
-    buf_start = 0  # 开引号落在 out 里的下标（+1 即串内容起点）
+    buf_start = 0
     i, n = 0, len(text)
     while i < n:
         ch = text[i]
@@ -576,48 +576,82 @@ def _repair_glm_json(content: str) -> str:
             out.append(ch)
             i += 1
             continue
-        if ch == "\\":  # 已有转义（如 \" \\）原样保留
+        if ch == "\\":
             out.append(ch)
             if i + 1 < n:
                 out.append(text[i + 1])
                 i += 1
             i += 1
             continue
-        if ch != '"':  # 串内普通字符
+        if ch != '"':
             out.append(ch)
             i += 1
             continue
-        # 串内撞见引号：判定「真结束」还是「串内裸引号」
         j = i + 1
         while j < n and text[j] in " \t\r\n":
             j += 1
         nxt = text[j] if j < n else ""
-        body = "".join(out[buf_start + 1:])  # 当前串内容（不含开引号）
+        body = "".join(out[buf_start + 1:])
         if nxt == ":":
-            # 真结束：串内容得像个键名（短英文标识符）；评语里抄到的 "msg": 不算
             real_end = re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,30}", body) is not None
         elif nxt == ",":
-            # 真结束：逗号后面得是 "下一个键": 的样子
             k = j + 1
             while k < n and text[k] in " \t\r\n":
                 k += 1
             m = re.match(r'"[A-Za-z_][A-Za-z0-9_]{0,30}"\s*:', text[k:k + 48]) if k < n else None
             real_end = m is not None
         elif nxt in "}]":
-            # 真结束：一路跳过闭合符后得接 , 或 : 或文末
             k = j
             while k < n and text[k] in "}] \t\r\n":
                 k += 1
             real_end = k >= n or text[k] in ",:"
         else:
-            real_end = nxt == ""  # 文本戛然而止，只能当它结束了
+            real_end = nxt == ""
         if real_end:
             in_str = False
             out.append(ch)
         else:
-            out.append('\\"')  # 串内裸引号 → 补转义
+            out.append('\\"')
         i += 1
-    return "".join(out)
+    repaired = "".join(out)
+    try:
+        parsed = json.loads(repaired)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        pass
+    # 手滑③提取法：外壳碎了按字段抠——rubric / total_score / summary 各自解析再拼。
+    # 实测复合手滑（12-08）：末项评语缺收尾引号+花括号（…评0分。}] 应为 …评0分。"}]）——
+    # 抠数组时把末项补闭合：}] 结尾且前一个字符不是 " 的，在 } 前面补 "。
+    try:
+        m = re.search(r'"rubric"\s*:\s*(\[[\s\S]*?\])\s*[},]', repaired)
+        arr_text = m.group(1) if m else ""
+        if arr_text.endswith("}]") and not arr_text[:-2].rstrip().endswith('"'):
+            arr_text = arr_text[:-2] + '"}]'
+        rubric = json.loads(arr_text) if arr_text else None
+        t = re.search(r'"total_score"\s*:\s*(-?\d+)', repaired)
+        s = re.search(r'"summary"\s*:\s*"([^"]*)"', repaired)
+        if isinstance(rubric, list) and rubric and t:
+            return {"rubric": rubric, "total_score": int(t.group(1)),
+                    "summary": s.group(1) if s else ""}
+    except (json.JSONDecodeError, AttributeError):
+        pass
+    # 提取法必须在【原始 content】上跑：状态机对「末项缺收尾引号」的样本会把
+    # 后续合法键名引号误判成串内裸引号全转义掉（12-08 插桩实锤：repaired 尾部
+    # \"total_score\" 被改成 \\\"total_score\\\"）——repaired 已被污染，原始文本才是干净原料。
+    try:
+        m = re.search(r'"rubric"\s*:\s*(\[[\s\S]*?\])\s*[},]', content)
+        arr_text = m.group(1) if m else ""
+        if arr_text.endswith("}]") and not arr_text[:-2].rstrip().endswith('"'):
+            arr_text = arr_text[:-2] + '"}]'
+        rubric = json.loads(arr_text) if arr_text else None
+        t = re.search(r'"total_score"\s*:\s*(-?\d+)', content)
+        s = re.search(r'"summary"\s*:\s*"([^"]*)"', content)
+        if isinstance(rubric, list) and rubric and t:
+            return {"rubric": rubric, "total_score": int(t.group(1)),
+                    "summary": s.group(1) if s else ""}
+    except (json.JSONDecodeError, AttributeError):
+        pass
+    return None
 
 
 def ask_glm_to_grade(task: dict, sub: dict) -> dict:
@@ -663,14 +697,15 @@ def ask_glm_to_grade(task: dict, sub: dict) -> dict:
             parsed = json.loads(content)
         except json.JSONDecodeError as e:
             last_err = e
-            # 留证 + 修理：两类手滑（漏逗号/裸引号）见 _repair_glm_json；修不好进下一发重试
+            # 留证 + 修理：①漏逗号/裸引号可修（见 _repair_glm_json）；②响应被网络掐断
+            # （Unterminated string=数据真丢了）修不回来——都作废进下一发重试
             dump = Path("/tmp/proofpath-bad-grade.json")
             try:
                 dump.write_text(content, encoding="utf-8")
             except OSError:
                 pass
             try:
-                parsed = json.loads(_repair_glm_json(content))
+                parsed = _repair_glm_json(content)
             except json.JSONDecodeError:
                 parsed = None  # 修不好→本轮作废，进下一发重试
         if isinstance(parsed, dict) and "rubric" in parsed:
@@ -726,6 +761,111 @@ def grade_submission(jd_id: int, task_id: str, sub_id: str):
         "max_total": sum_max,
         "summary": grade["summary"],
         "note": "评分是建议不是判决：完没完成由你定；同一作业可反复评（G1/G2）看稳定性；total_score 由服务器按各条 score 求和，不信模型口算",
+    }
+
+
+# ================== task-12：进步曲线（W6 开场 · D-002 落地） ==================
+# 「进步」本身变成证据：把每份提交的最新评分串成轨迹亮出来。
+# 口径（师傅代记待 Zoey 追认）：①每份提交取「最新一次评分」当定稿分（一份作业可能
+# 评过 G1/G2——旧评分留底在 grades 里可读回，但曲线画的是「作业版本」的进步，
+# 不是「评分次数」的波动）；②涨跌只在相邻两份提交之间算（每版比上一版好多少），
+# 跨版对比会重复计算同一段进步。
+
+
+@app.get("/jd/{jd_id}/tasks/{task_id}/progress")
+def get_progress(jd_id: int, task_id: str):
+    """该任务的评分轨迹：每份提交的最新定稿分，按时间排（最早在前=曲线阅读方向）。
+    纯读接口：只拼装已落盘的数据，不产生任何写入。"""
+    _guard_task_exists(jd_id, task_id)
+    subs = _load_subs(jd_id, task_id)
+    points = _progress_points(subs)
+    return {"jd_id": jd_id, "task_id": task_id, "count": len(points), "points": points}
+
+
+def _progress_points(subs: list[dict]) -> list[dict]:
+    """提交柜 → 轨迹点（task-12 进步曲线与 task-13 证据卡共用的拼装逻辑，
+    口径同源：最新评分定稿 + 相邻涨跌——改这里两处一起变，不抄两份防走样）。"""
+    points = []
+    for s in subs:  # _load_subs 本身按入柜顺序=时间序
+        if not s.get("grades"):  # 交了还没评过——轨迹里跳过（没分的点画不上曲线）
+            continue
+        latest = s["grades"][-1]  # 最新一次评分=这一版的定稿分
+        points.append({
+            "sub_id": s["id"],
+            "total_score": latest.get("total_score"),
+            "max_total": latest.get("max_total"),
+            "graded_at": latest.get("graded_at"),
+            "summary": latest.get("summary", ""),
+        })
+    # 相邻涨跌（口径②）：S2 跟 S1 比、S3 跟 S2 比，各比前一份
+    for i in range(1, len(points)):
+        prev, cur = points[i - 1], points[i]
+        if prev["total_score"] is not None and cur["total_score"] is not None:
+            diff = cur["total_score"] - prev["total_score"]
+            cur["diff"] = diff
+            cur["diff_label"] = f"↑+{diff}" if diff > 0 else (f"↓{diff}" if diff < 0 else "=持平")
+    return points
+
+
+# ================== task-13：证据卡导出（W6 收官 · 「进步」变成拿得出手的证据） ==================
+# 流水线攒的原料（JD→要求→任务→提交→评分）组装成一张证据卡，给 Zoey 面试/简历引用。
+# 里程碑规矩（12-08）：首份真证据卡由 Zoey 亲手导出（前端按钮 task-14），本卡只做接口。
+# 三条口径（师傅代记待追认，详见 docs/task-13-evidence-card.md）：
+#   ① 卡片只读只拼装：纯 GET、零写入、零 GLM 调用——数据全部来自已落盘的真实记录。
+#     证据卡的价值在「真实」，现场编的任何数字都是给简历掺水。
+#   ② 定稿分口径沿用 task-12：每份提交取最新一次评分；没评过的如实标「未评」。
+#   ③ 卡片不带作业原文：只带标题/分数/评语摘要——学习过程数据不外流，只外带结论（隐私口径）。
+
+@app.get("/jd/{jd_id}/evidence-card")
+def get_evidence_card(jd_id: int):
+    """该 JD 的证据卡：JD 原文 + 确认过的要求 + 每个任务的评分轨迹 + 汇总数字。
+    纯读接口：拼装已落盘的数据，一个字都不现场生成。"""
+    jd_text = _get_jd_text(jd_id)
+    if jd_text is None:
+        raise HTTPException(404, "没有这个编号的JD")
+    f = DATA_DIR / f"{jd_id}-requirements.json"
+    if not f.exists():
+        raise HTTPException(404, "该JD的要求清单尚未确认（先 extract 再 confirm）")
+    requirements = json.loads(f.read_text(encoding="utf-8"))
+
+    card_tasks = []
+    sum_tasks = sum_subs = sum_graded = sum_improved = 0
+    for t in _load_tasks(jd_id):
+        subs = _load_subs(jd_id, t["id"])
+        progress = _progress_points(subs)  # 同 task-12 口径（共用函数）
+        graded = sum(1 for s in subs if s.get("grades"))
+        sum_improved += sum(1 for p in progress if p.get("diff", 0) > 0)
+        card_tasks.append({
+            "task_id": t["id"],
+            "requirement_id": t.get("requirement_id"),
+            "title": t.get("title"),
+            "created_at": t.get("created_at"),
+            "submissions_count": len(subs),
+            "graded_count": graded,
+            "ungraded_count": len(subs) - graded,
+            "progress": progress,
+        })
+        sum_tasks += 1
+        sum_subs += len(subs)
+        sum_graded += graded
+
+    return {
+        "jd": {"id": jd_id, "text": jd_text},
+        "requirements": {
+            "kept": requirements.get("kept"),
+            "confirmed_at": requirements.get("confirmed_at"),
+            "items": requirements.get("items", []),
+        },
+        "tasks": card_tasks,
+        "summary": {
+            "tasks": sum_tasks,
+            "submissions": sum_subs,
+            "graded": sum_graded,
+            "improved": sum_improved,
+        },
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "note": ("证据卡由 ProofPath 自动组装：评分是 AI 按任务卡标准的建议，不是判决；"
+                 "分数可复核（每条 rubric 的「」引文都指向你自己的原文）。"),
     }
 
 
