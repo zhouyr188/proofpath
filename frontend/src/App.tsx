@@ -1,5 +1,5 @@
 // ProofPath 最薄前端页（task-06）——一个文件讲完全流程，Zoey 读得懂是第一优先级。
-// 全流程：贴 JD 发号 → AI 拆解草稿 → 勾选驳回+确认 → 读正式清单 → 建任务/删任务 → 交作业 → AI 评分。
+// 全流程：贴 JD 发号 → AI 拆解草稿 → 勾选驳回+确认 → 读正式清单 → 建任务/删任务 → 交作业 → AI 评分 → 证据卡。
 // 约定：fetch 全走 /api 前缀，由 vite.config.ts 的代理转发给后端（无 CORS）。
 // 每一步都把「发出的请求+收到的回复」留在页面下方（操作留痕，教学友好）。
 
@@ -92,6 +92,27 @@ interface ProgressPoint {
   diff_label?: string
 }
 
+// task-13/14：证据卡——流水线的「收款动作」，拿去简历/面试引用的作品证据
+interface EvidenceCardTask {
+  task_id: string
+  requirement_id?: string
+  title?: string
+  created_at?: string
+  submissions_count: number
+  graded_count: number
+  ungraded_count: number
+  progress: ProgressPoint[]
+}
+
+interface EvidenceCard {
+  jd: { id: number; text: string }
+  requirements: { kept?: number; confirmed_at?: string; items: RequirementItem[] }
+  tasks: EvidenceCardTask[]
+  summary: { tasks: number; submissions: number; graded: number; improved: number }
+  generated_at: string
+  note: string
+}
+
 // ---------- 页面 ----------
 
 function App() {
@@ -112,6 +133,7 @@ function App() {
   const [subs, setSubs] = useState<SubmissionItem[]>([]) // task-11：选中任务的提交列表（最新在顶）
   const [grading, setGrading] = useState(false) // task-11：评分进行中（真调 GLM 要等几秒~几十秒，按钮转圈防连点）
   const [progressPoints, setProgressPoints] = useState<ProgressPoint[]>([]) // task-12：进步轨迹点
+  const [evidenceCard, setEvidenceCard] = useState<EvidenceCard | null>(null) // task-14：证据卡（null=还没生成）
   const [log, setLog] = useState<LogLine[]>([])
 
   // 统一走这里发请求：留痕 + 返回结果
@@ -251,6 +273,51 @@ function App() {
     } finally {
       setGrading(false)
     }
+  }
+
+  // task-14：生成证据卡（纯读接口：拼装已落盘的真实记录，一个字不现场生成）
+  async function loadEvidenceCard() {
+    if (jdId === null) return
+    const r = await go('GET', `/jd/${jdId}/evidence-card`)
+    // 整对象转类型要经 unknown 中转（TS 官方建议）——loadSubs 那种「取属性再转」才允许一步
+    if (r.status === 200) setEvidenceCard((r.data as Json) as unknown as EvidenceCard)
+    else setEvidenceCard(null) // 404 等：没确认要求的 JD——人话已进操作留痕，卡区收起
+  }
+
+  // 证据卡的纯文本版：可选中复制，拿去贴简历/发人（导出=复制，不引下载依赖）
+  function evidenceCardText(): string {
+    if (!evidenceCard) return ''
+    const c = evidenceCard
+    const lines: string[] = []
+    lines.push(`【ProofPath 证据卡 · JD ${c.jd.id}】`)
+    lines.push(`生成时间：${c.generated_at}`)
+    lines.push('')
+    lines.push(`■ 目标岗位 JD 原文`)
+    lines.push(c.jd.text)
+    lines.push('')
+    lines.push(`■ 岗位要求（确认转正 ${c.requirements.kept ?? c.requirements.items.length} 条）`)
+    c.requirements.items.forEach((it, i) => lines.push(`  ${i + 1}. [${it.id}] ${it.description}`))
+    lines.push('')
+    if (c.tasks.length === 0) {
+      lines.push(`■ 实训记录（还没建任务——建任务交作业评分后，这张卡就活了）`)
+    } else {
+      lines.push(`■ 实训记录（任务 ${c.summary.tasks} 个 · 作业 ${c.summary.submissions} 份 · AI 复核 ${c.summary.graded} 份 · 进步 ${c.summary.improved} 次）`)
+      c.tasks.forEach((t) => {
+        lines.push(`  ▸ ${t.task_id}：${t.title ?? ''}（提交 ${t.submissions_count} 份，已评 ${t.graded_count} 份）`)
+        if (t.progress.length > 0) {
+          lines.push(
+            '    轨迹：' +
+              t.progress
+                .map((p) => `${p.sub_id} ${p.total_score}/${p.max_total}${p.diff_label ? ` (${p.diff_label})` : ''}`)
+                .join(' → '),
+          )
+        }
+      })
+    }
+    lines.push('')
+    lines.push(`■ 声明`)
+    lines.push(c.note)
+    return lines.join('\n')
   }
 
   return (
@@ -459,7 +526,74 @@ function App() {
         </div>
       )}
 
-      {/* ⑥ 操作留痕（最近 20 条） */}
+      {/* ⑥ 证据卡（task-14）——流水线的「收款动作」：纯读拼装，导出=复制 */}
+      <h3>⑥ 证据卡</h3>
+      <button onClick={loadEvidenceCard} disabled={jdId === null}>
+        生成证据卡
+      </button>{' '}
+      <span style={{ color: '#888', fontSize: 13 }}>
+        {jdId === null ? '（先在①贴 JD 拿到编号）' : `（对 JD ${jdId}）`}
+      </span>
+      {evidenceCard && (
+        <div style={{ marginTop: 12, border: '1px solid #9a7', borderRadius: 6, padding: 12, background: '#fdfaf3' }}>
+          <p>
+            <b>【ProofPath 证据卡 · JD {evidenceCard.jd.id}】</b>（生成于 {evidenceCard.generated_at}）
+          </p>
+          <p>
+            <b>■ 岗位要求</b>：确认转正 {evidenceCard.requirements.kept ?? evidenceCard.requirements.items.length} 条
+          </p>
+          <ol style={{ margin: 0, paddingLeft: 20 }}>
+            {evidenceCard.requirements.items.map((it) => (
+              <li key={it.id}>
+                <b>{it.id}</b> {it.description}
+              </li>
+            ))}
+          </ol>
+          <p>
+            <b>■ 实训记录</b>：任务 {evidenceCard.summary.tasks} 个 · 作业 {evidenceCard.summary.submissions} 份 · AI 复核{' '}
+            {evidenceCard.summary.graded} 份 · <b style={{ color: 'green' }}>进步 {evidenceCard.summary.improved} 次</b>
+          </p>
+          {evidenceCard.tasks.length === 0 && (
+            <p style={{ color: '#888' }}>（这个 JD 还没建任务——建任务、交作业、评分之后，这张卡就活了）</p>
+          )}
+          {evidenceCard.tasks.map((t) => (
+            <div key={t.task_id} style={{ marginTop: 6 }}>
+              <p style={{ margin: 0 }}>
+                ▸ <b>{t.task_id}</b>：{t.title ?? ''}（提交 {t.submissions_count} 份，已评 {t.graded_count} 份
+                {t.ungraded_count > 0 ? `，未评 ${t.ungraded_count} 份` : ''}）
+              </p>
+              {t.progress.length > 0 && (
+                <p style={{ fontFamily: 'monospace', margin: '4px 0 0 20px' }}>
+                  轨迹：
+                  {t.progress.map((p, i) => (
+                    <span key={p.sub_id}>
+                      {i > 0 && ' → '}
+                      {p.sub_id} <b>{p.total_score}/{p.max_total}</b>
+                      {p.diff_label && (
+                        <span style={{ color: p.diff && p.diff > 0 ? 'green' : p.diff && p.diff < 0 ? '#c33' : '#888' }}>
+                          {' '}({p.diff_label})
+                        </span>
+                      )}
+                    </span>
+                  ))}
+                </p>
+              )}
+            </div>
+          ))}
+          <p style={{ color: '#888', fontSize: 13 }}>{evidenceCard.note}</p>
+          {/* 纯文本版：选中右键即复制——「导出」就到这步，下载/图片留到部署后看需要 */}
+          <details>
+            <summary style={{ cursor: 'pointer' }}>纯文本版（选中复制，贴简历/发人用）</summary>
+            <pre
+              style={{ background: '#fff', border: '1px solid #ddd', padding: 10, borderRadius: 4, whiteSpace: 'pre-wrap', fontSize: 13 }}
+            >
+              {evidenceCardText()}
+            </pre>
+          </details>
+        </div>
+      )}
+
+      {/* ⑦ 操作留痕（最近 20 条） */}
       <h3>操作留痕（最近 20 条）</h3>
       <ul style={{ fontFamily: 'monospace', fontSize: 13 }}>
         {log.map((l, i) => (

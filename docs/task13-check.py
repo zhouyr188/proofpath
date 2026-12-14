@@ -46,7 +46,13 @@ def main():
     JD = resp["id"]
     print(f"  ✓ 小号 JD：{JD} 号")
 
-    code, resp = call("POST", f"/jd/{JD}/extract")
+    code, resp = 0, {}
+    for attempt in range(3):  # extract 后端单发无重试，GLM 手滑时脚本自兜（12-11 连撞三次的教训）
+        code, resp = call("POST", f"/jd/{JD}/extract")
+        if code == 200:
+            break
+        print(f"    …拆解 {code}（GLM 手滑），第 {attempt + 1} 发重试")
+        time.sleep(3)
     assert code == 200, f"拆解失败 {code}: {resp}"
     code, resp = call("POST", f"/jd/{JD}/confirm", {"rejected_ids": []})
     assert code == 200 and resp.get("kept", 0) >= 1, f"确认失败 {code}: {resp}"
