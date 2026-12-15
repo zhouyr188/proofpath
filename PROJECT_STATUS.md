@@ -12,6 +12,44 @@
 
 ---
 
+## 2026-12-15 19:45（W6 补五 · 部署物料齐备：Dockerfile+数据卷适配+平台对比单 · 就差她按按钮）
+
+1. **当前阶段**：部署场全部物料备齐——①Dockerfile（多阶段：Node build 前端 → Python 伺服后端+静态站，Railway/Render 双平台通用）②.dockerignore ③main.py 数据根目录认 `PROOFPATH_DATA_DIR` 环境变量（jds/tasks/submissions/SQLite 四柜全走数据根，本地不设=仓库根 data/ 零改动）④docs/deploy-options.md 平台对比单。**版本 0.9.2 不动（适配不改行为）。**
+2. **侦察发现（生死级）**：Render 免费档**不能挂持久盘**（官方定价页明说 "Free services can't use disks"）——SQLite/文件数据每次重新部署归零；Railway 免费档带 0.5GB 持久卷（睡时数据保留）。**推荐 Railway**，理由就这一条但足够：作业和评分是她的学习证据，不能每次部署洗一次。
+3. **验收项**：py_compile 过 + task15-check 六条复跑全绿 + task04 回归绿 + **环境变量真章**：`PROOFPATH_DATA_DIR=/tmp/pp-volumetest` 起服发 JD → 数据真落卷位置（proofpath.db 在 /tmp 卷里），本地 data/ mtime 未动（零破坏双验证）。
+4. **待 Zoey**：①三件套（12-14 README 三件 + 12-15 两场共 41 项一起，git-pack-1215.md）②Profile 置顶 Pin ③部署场拍板：看 docs/deploy-options.md，回「Railway」或「Render」。
+5. **下一步唯一优先任务**：她三件套 → 部署场（她拍平台 → 她按 Deploy 按钮 → 我线上全链路验收）→ **项目收官**。
+6. **核对时间**：2026-12-15 19:45，依据：卷真章 ls 输出 + task15/task04 复跑 + 本地 data mtime + 两平台官方定价页 2026-11 版。
+
+---
+
+## 2026-12-15 19:15（W6 补四 · task-15 生产模式全绿 · 部署就绪 · v0.9.2）
+
+1. **当前阶段**：task-15（生产模式准备）完成——FastAPI 挂 frontend/dist 成静态站（StaticFiles html=True 兜底、路由先注册静态后挂接口永远优先、缺 dist 启动人话提示不裸崩）+ 前端 api() 同源分流（`import.meta.env.DEV ? '/api' : ''`——dev 走 vite 代理，生产同源直连，CORS 天然不存在）。v0.9.1→**v0.9.2**。**部署就绪：uvicorn main:app 一条命令=页面+接口同门。部署日的按钮是 Zoey 的。**
+2. **本场**：周二场（Zoey「做完我一起提交」）。文档先行 task-15 卡 → RED（版本 0.9.1 咬住）→ GREEN → 六条全过 → 回归五绿。
+3. **验收项**：
+   - task15-check 六条全过（真跑）：build 绿、生产服 8001 起来 v0.9.2、页面壳真在（root+assets）、资源 2 个真 200（防「HTML 在 JS 死」假绿）、同源接口 /jd/30+证据卡汇总齐、dev 8000 原样活着、清场无孤儿。
+   - 回归：task04/12/13/14 四脚本全绿 + dev headless 渲染回归（⑥证据卡在 DOM）——**同源分流动的就是 api() 一行，dev 行为零破坏验证过**。
+   - 顺手治两只：①页面标题 "pp-frontend-tmp"（脚手架模板名，公开仓库门面掉价）→「ProofPath · 求职能力证据链」；②task15-check 首页探针误写「ProofPath in html」——React 单页的服务端 HTML 是壳，curl 看不到渲染内容是正常——探针改为壳特征（root div+assets 引用），真渲染归 headless（task-14 已验口径）。
+4. **两次手滑当场抓**：①main.py 挂载块被 patch 锚点坑插进 delete_task 函数内部（IndentationError linter 当场红）——复位用整段 Python 精确替换+py_compile 过；②连续两天「anchor 选择不当」翻车（12-14 账本吃标题、12-15 函数吞代码块）——教训升级：**结构性插入一律先读后写、锚点带函数边界、长块用脚本替换**。
+5. **待 Zoey**：①三件套（README 三件+task-15 四件+重组）②Profile 置顶 Pin（未做）③部署平台选择（下一场我出对比单，她拍板）。
+6. **下一步唯一优先任务**：她三件套 → 部署场（平台对比单→她拍板→她按部署按钮→线上验收）→ **项目收官**。
+7. **核对时间**：2026-12-15 19:15，依据：task15-check 真跑输出（六绿）+ 四脚本回归 + dev headless 渲染 + py_compile + 8000/8001 双服并存在验。
+
+---
+
+## 2026-12-14 21:10（W6 补三 · 仓库转公开 · README 作品集化 · clone 真验收）
+
+1. **当前阶段**：**ProofPath 转公开完成（Zoey 亲手敲，19:58 首敲缺确认参数被 gh 拒——`--accept-visibility-change-consequences`（GitHub 防手滑机制），12-14 21:00 二敲成功）**。双口径验收：API=PUBLIC + 匿名 curl 直链 HTTP 200、标题/简介真渲染。主页 Popular repositories 尚未收录（热度缓存+只摆6个，治本=Profile 置顶 Pin，待 Zoey 点）。
+2. **README 作品集化**：W0 旧版（「暂无可运行代码」）全面重写——解决什么问题/核心闭环/防幻觉三防线（区别于黑箱评分的立身之本）/技术栈/快速开始/仓库地图/路线 checklist。配套补 backend/.env.example（钥匙模板，真钥匙永不进 git）+ backend/requirements.txt（pip 三件套收编成文件）。
+3. **clone 真验收**：从公开远端 clone 到 /tmp——旧内容里无 .env、无 data/（私人数据从未上过远端，历史也干净——之前已四关审查）；**新 README/.env.example/requirements.txt 尚未上云**（等三件套），上云后需复跑 clone 验证新门面真到位。
+4. **安全账**：git check-ignore 双向验证——backend/.env 被拦（第14行 .env），backend/.env.example 不受影响正常入库；历史扫描无钥匙/无手机号/无真名（上轮「15 文件有真名」是扫描模式误报，已更正道歉——教训：隐私扫描先精确匹配拆假阳性再报结论）。
+5. **待 Zoey**：①三件套（README 三件）②Profile 置顶 Pin（30 秒，作品夹治本）③上云后我复跑 clone 验收新门面。
+6. **下一步唯一优先任务**：三件套 → 部署上线（整个项目最后一场，她亲手敲）。
+7. **核对时间**：2026-12-14 21:10，依据：gh API visibility=PUBLIC + 匿名 curl HTTP 200 标题渲染 + clone /tmp 实测 + git check-ignore 双向 + git status。
+
+---
+
 ## 2026-12-11 21:05（W6 补二 · task-14 证据卡前端全绿 · 流水线七环全部网页化 · 项目只剩部署）
 
 1. **当前阶段**：task-14（证据卡前端）完成——⑥区「生成证据卡」按钮 + 卡片渲染（要求清单/每任务提交评分数/轨迹条复用 task-12 样式/汇总数字/note 声明）+ 纯文本版（`<details>` 展开可选中复制——导出=复制，不引下载依赖）。**流水线七环 JD→要求→任务→提交→评分→轨迹→证据卡 全部网页可操作；收官清单只剩部署上线。**版本 0.9.1 不动（纯前端卡）。

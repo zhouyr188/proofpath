@@ -12,11 +12,12 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles  # task-15：生产模式把前端 build 产物挂成静态站
 from pydantic import BaseModel, field_validator
 
 # 应用名和版本写在一个地方，以后升级只改这里
 APP_NAME = "ProofPath"
-APP_VERSION = "0.9.1"
+APP_VERSION = "0.9.2"
 
 # ---- GLM 配置（钥匙在 backend/.env，永不进 git）----
 load_dotenv()  # 把 backend/.env 里的变量读进环境变量
@@ -25,12 +26,15 @@ GLM_MODEL = os.getenv("GLM_MODEL", "glm-4-flash")
 GLM_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
 
 # 拆解结果落盘目录（仓库根/data/jds/，不进 git——见 DECISIONS D-011）
-DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "jds"
+# task-15 部署场：环境变量可改数据根目录（Railway/Render 挂持久卷时指到卷上）；
+# 本地不设=沿用仓库根 data/，行为零改动。
+_DATA_ROOT = Path(os.getenv("PROOFPATH_DATA_DIR") or Path(__file__).resolve().parent.parent / "data")
+DATA_DIR = _DATA_ROOT / "jds"
 # 任务落盘目录（仓库根/data/tasks/，同样不进 git，与 D-011 同理）
-TASKS_DIR = Path(__file__).resolve().parent.parent / "data" / "tasks"
+TASKS_DIR = _DATA_ROOT / "tasks"
 # SQLite 数据库文件（仓库根/data/proofpath.db，不进 git——.gitignore 已有 data/）
 # 测试可指 PROOFPATH_DB 环境变量换库（docs/task05-check.py 用它跑独立库，不碰主库）
-DB_PATH = Path(os.getenv("PROOFPATH_DB") or Path(__file__).resolve().parent.parent / "data" / "proofpath.db")
+DB_PATH = Path(os.getenv("PROOFPATH_DB") or _DATA_ROOT / "proofpath.db")
 
 # 创建一个 FastAPI 应用实例，起名 app（后面所有接口都挂在它身上）
 app = FastAPI(title=APP_NAME)
@@ -467,7 +471,7 @@ def draft_task(jd_id: int, data: TaskDraftIn):
 # ②提交无上限、不提供删除——错交靠重交一次覆盖语义，历史全留着，它是 W5 下半场
 # V1/V2/V3「进步曲线」评分的原料（D-002：评估要引用用户原文，先有原文才有评估）。
 
-SUBMISSIONS_DIR = Path(__file__).resolve().parent.parent / "data" / "submissions"  # 落盘目录，不进 git（D-011）
+SUBMISSIONS_DIR = _DATA_ROOT / "submissions"  # 落盘目录，不进 git（D-011）；部署场随数据根走（task-15）
 
 
 def _load_subs(jd_id: int, task_id: str) -> list[dict]:
@@ -892,3 +896,19 @@ def delete_task(jd_id: int, task_id: str):
         sub_file.unlink()
     return {"ok": True, "deleted": task_id, "remaining": len(remaining),
             "submissions_purged": sub_count}
+
+
+# ================== task-15：生产模式——后端把前端 build 产物挂成静态站 ==================
+# dev 模式：vite(5173) 代理 /api 转给 8000（vite.config.ts）；生产模式：没有 vite，
+# uvicorn 一条命令同时伺服页面+接口，页面和接口同源——CORS 这道关卡天然不存在。
+# dist/ 不进 git（.gitignore），部署平台自己跑 npm run build 再起服。
+# 挂在文件末尾：路由先注册、静态兜底后挂——FastAPI 按注册顺序匹配，接口永远优先。
+
+DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if DIST.exists():
+    # html=True：首页兜底——没命中的路由都回 index.html（单页应用的规矩）
+    app.mount("/", StaticFiles(directory=DIST, html=True), name="frontend")
+else:
+    # 人话报错：不裸崩。本地没 build 过 / 平台漏了 build 步骤，都会走到这
+    print(f"[ProofPath] 提示：没找到 {DIST}——生产页面挂不上，只跑接口。")
+    print("[ProofPath] 先 cd frontend && npm run build，再起服就有完整页面了。")

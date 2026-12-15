@@ -11,8 +11,12 @@ import './App.css'
 type Json = Record<string, unknown>
 
 // 发请求 + 把回复原样留痕。报错不吞：statusText/detail 都返回给页面显示。
+// task-15：同源分流——dev 走 vite 代理的 /api 前缀；生产模式页面由后端伺服（同源），
+// 没有 /api 这层皮，直接请求后端原路径。
+const API_BASE = import.meta.env.DEV ? '/api' : ''
+
 async function api(method: string, path: string, body?: Json): Promise<{ status: number; data: Json | string }> {
-  const res = await fetch('/api' + path, {
+  const res = await fetch(API_BASE + path, {
     method,
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,

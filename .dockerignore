@@ -1,0 +1,12 @@
+# Docker 构建时不要搬进镜像的东西（瘦构建=快部署）
+.git
+.gitignore
+data/
+backend/.env
+backend/.venv
+frontend/node_modules
+frontend/dist
+docs/
+*.md
+.DS_Store
+__pycache__
