@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 
 BASE = "http://localhost:5173/api"
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parent.parent.parent
 
 
 def call(method, path, body=None, note=""):

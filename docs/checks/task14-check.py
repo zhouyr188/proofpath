@@ -10,11 +10,12 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 BACK = "http://127.0.0.1:8000"      # 后端直连口（造数据）
 FRONT = "http://localhost:5173/api"  # 前端代理口（验证 vite 代理放行新路由）
 
-REPO = "/Users/admin/Desktop/proofpath"
+REPO = str(Path(__file__).resolve().parent.parent.parent)
 
 
 def call(base, method, path, body=None):

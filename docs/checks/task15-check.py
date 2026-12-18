@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.request
 
-REPO = "/Users/admin/Desktop/proofpath"
+REPO = str(Path(__file__).resolve().parent.parent.parent)
 BASE = "http://127.0.0.1:8001"  # 生产冒烟口（避开 dev 8000）
 
 

@@ -1,11 +1,11 @@
 # task-03 验收脚本（Zoey 主场专用 · 新分工模式：AI 出稿，你验收+裁决）
 #
 # 用法（两轮跑法，不用改文件）：
-#   第一轮：backend/.venv/bin/python docs/task03-check.py      → 打出草稿，你读，挑出要驳回的编号
-#   第二轮：backend/.venv/bin/python docs/task03-check.py R2   → 裁决编号当参数带上，走完整确认+读回+异常验收
+#   第一轮：backend/.venv/bin/python docs/checks/task03-check.py      → 打出草稿，你读，挑出要驳回的编号
+#   第二轮：backend/.venv/bin/python docs/checks/task03-check.py R2   → 裁决编号当参数带上，走完整确认+读回+异常验收
 #
 # 前提：服务器开着（uvicorn main:app --reload，8000 端口）
-# 启动：cd ~/Desktop/proofpath && backend/.venv/bin/python docs/task03-check.py
+# 启动：cd ~/Desktop/proofpath && backend/.venv/bin/python docs/checks/task03-check.py
 
 import json
 import sys
@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parent.parent.parent
 BASE = "http://127.0.0.1:8000"
 
 # ★ 你的裁决：跑的时候当参数带上（第一轮不带，先看草稿）
@@ -69,7 +69,7 @@ if not REJECT:
     print(f"\n{'=' * 60}")
     print(f"第一轮到此为止。看上面的草稿，挑出要驳回的编号，")
     print(f"然后带编号重跑一遍即可，例如：")
-    print(f"  backend/.venv/bin/python docs/task03-check.py R2")
+    print(f"  backend/.venv/bin/python docs/checks/task03-check.py R2")
     sys.exit(0)
 
 # 3. 确认（验收标准 2：驳回你裁决为「编的/不要」的那条）

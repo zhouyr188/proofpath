@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 
 BASE = "http://127.0.0.1:8000"
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parent.parent.parent
 
 
 def call(method, path, body=None, note=""):

@@ -6,10 +6,11 @@
 
 import json
 import urllib.error
+from pathlib import Path
 import urllib.request
 
 BASE = "http://127.0.0.1:8000"
-REPO_JD = "/Users/admin/Desktop/proofpath/examples/jd-01.md"
+REPO_JD = str(Path(__file__).resolve().parent.parent.parent / "examples" / "jd-01.md")
 
 
 def call(method, path, body=None, note=""):
@@ -78,7 +79,7 @@ print(f"  {'✓' if resp['ok'] else '✗'} 服务没崩（注意：两个测试�
 
 import os
 for i in (test_id, tid2):
-    f = f"/Users/admin/Desktop/proofpath/data/jds/{i}-requirements.json"
+    f = str(Path(__file__).resolve().parent.parent.parent / "data" / "jds" / f"{i}-requirements.json")
     if os.path.exists(f):
         os.remove(f)
         print(f"  ✓ 清场：删测试确认单 {i}-requirements.json")

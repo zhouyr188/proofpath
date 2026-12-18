@@ -192,17 +192,54 @@ def ask_glm_to_extract(jd_text: str) -> list[dict]:
             "response_format": {"type": "json_object"},
         }
     )
-    content = data["choices"][0]["message"]["content"]
-    # 老坑预防：AI 爱用 ```json ``` 包装盒，先扒掉盒子再解析
-    content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip()).strip()
-    parsed = json.loads(content)
-    # 防御：返回形状不对（没有 requirements 清单、条目不是对象）也走 502 人话报错，不 500
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("requirements"), list):
-        raise ValueError("GLM 返回里没有 requirements 清单")
-    for item in parsed["requirements"]:
-        if not isinstance(item, dict):
-            raise ValueError(f"要求条目不是对象：{item!r}")
-    return parsed["requirements"]
+    # task-15 部署场加固：extract 通路原来裸解析（评分有 _repair_glm_json 两层防线，
+    # 它没有）——12-15 晚 GLM 持续吐坏 JSON 时实测三连 502。装同款防线：
+    # ①strict 解析失败 → _repair_glm_json 宽容修复（补漏逗号/转义裸引号/提取法兜底）
+    # ②修复也救不回 → 本轮作废再发一发（最多两发）。
+    last_err: Exception | None = None
+    for attempt in (1, 2):
+        content = data["choices"][0]["message"]["content"]
+        # 老坑预防：AI 爱用 ```json ``` 包装盒，先扒掉盒子再解析
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip()).strip()
+        parsed = None
+        try:
+            parsed = json.loads(content)
+        except json.JSONDecodeError as e:
+            last_err = e
+            try:
+                dump = Path("/tmp/proofpath-bad-extract.json")
+                dump.write_text(content, encoding="utf-8")  # 留证
+            except OSError:
+                pass
+            try:
+                repaired = _repair_glm_json(content)
+                # 修复法是给评分体（rubric）设计的——extract 的体是 requirements，
+                # 修复器没这个字段就作废重发，不硬凑
+                if isinstance(repaired, dict) and isinstance(repaired.get("requirements"), list):
+                    parsed = repaired
+            except (json.JSONDecodeError, TypeError):
+                parsed = None
+        # 防御：返回形状不对（没有 requirements 清单、条目不是对象）也走 502 人话报错，不 500
+        if isinstance(parsed, dict) and isinstance(parsed.get("requirements"), list):
+            for item in parsed["requirements"]:
+                if not isinstance(item, dict):
+                    raise ValueError(f"要求条目不是对象：{item!r}")
+            return parsed["requirements"]
+        if last_err is None:
+            last_err = ValueError("GLM 返回里没有 requirements 清单")
+        if attempt == 1:
+            data = _post_glm(
+                {
+                    "model": GLM_MODEL,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": jd_text},
+                    ],
+                    "temperature": 0.2,
+                    "response_format": {"type": "json_object"},
+                }
+            )
+    raise last_err
 
 
 @app.post("/jd/{jd_id}/extract")
@@ -567,6 +604,12 @@ def _repair_glm_json(content: str) -> dict | None:
        各自抠出来单独解析再拼装——**字段级数据都在，只是外壳碎了**。
     """
     text = re.sub(r"\}\s*\{", "},{", content)  # 手滑①：补漏逗号
+    # 手滑④（12-17 留证实锤）：数组壳被丢——"requirements": [{…}]
+    # 闭合后，后续元素裸奔成 {…}] {…}]（模型把一个数组吐成了几个独立列表）。
+    # 专项修复：删掉元素间多余的 ]（后跟 ,{ 的 ]），把几段列表缝合回一个数组。
+    # 只删结构符，内容一字不动；正常 JSON 里 "]," 后面从不出现裸 {（那只在
+    # 嵌套数组混合类型时出现，且那种文本能直解、根本到不了修复器——零误伤）。
+    text = re.sub(r"\]\s*,?\s*\n?\s*(\{)", r",\n  \1", text)
     out = []
     in_str = False
     buf_start = 0

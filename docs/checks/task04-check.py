@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parent.parent.parent
 BASE = "http://127.0.0.1:8000"
 JD_DIR = REPO / "data" / "jds"      # 磁盘确认单目录（判断某编号有没有确认过）
 TASKS_DIR = REPO / "data" / "tasks"
